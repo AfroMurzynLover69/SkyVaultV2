@@ -946,7 +946,10 @@
 
       C.storeMasterKey(email, masterKey);
       closeRecovery();
-      window.location.reload();
+      // The key now lives only in this tab's memory, so a reload would lose
+      // it. Open the drive with the fresh session directly instead.
+      await enterApp(await api('/api/auth/me'));
+      notify('Master password changed. The drive is unlocked.', 'success');
     } catch (error) {
       const message = error.message || 'Could not change the password.';
       showRecoveryMessage(error.status === 401

@@ -23,6 +23,8 @@ public class WebConfig implements WebMvcConfigurer {
                 .addPathPatterns(
                         "/api/files/**",
                         "/api/folders/**",
+                        "/api/system",
+                        "/api/backup",
                         "/api/auth/me",
                         "/api/auth/logout",
                         "/api/auth/account/delete",

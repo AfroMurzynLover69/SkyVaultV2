@@ -10,8 +10,20 @@
   const ARGON2_OUT_BYTES = 32;
   const ARGON2_MEM_BYTES = 256 * 1024 * 1024;
 
+  // Names used by older builds. They are removed on load so the master key
+  // never stays in sessionStorage.
   const MASTER_KEY_STORAGE = 'skyvaultMasterKey';
   const EMAIL_STORAGE = 'skyvaultEmail';
+
+  let masterKeyMemory = null;
+  let emailMemory = '';
+
+  try {
+    sessionStorage.removeItem(MASTER_KEY_STORAGE);
+    sessionStorage.removeItem(EMAIL_STORAGE);
+  } catch (error) {
+    // Storage can be blocked; the key is memory-only either way.
+  }
 
   function toBase64(bytes) {
     let binary = '';
@@ -126,22 +138,24 @@
   }
 
   function storeMasterKey(email, masterKey) {
-    sessionStorage.setItem(MASTER_KEY_STORAGE, toBase64(masterKey));
-    sessionStorage.setItem(EMAIL_STORAGE, email);
+    masterKeyMemory = new Uint8Array(masterKey);
+    emailMemory = email;
   }
 
   function loadMasterKey() {
-    const value = sessionStorage.getItem(MASTER_KEY_STORAGE);
-    return value ? fromBase64(value) : null;
+    return masterKeyMemory;
   }
 
   function storedEmail() {
-    return sessionStorage.getItem(EMAIL_STORAGE) || '';
+    return emailMemory;
   }
 
   function clearMasterKey() {
-    sessionStorage.removeItem(MASTER_KEY_STORAGE);
-    sessionStorage.removeItem(EMAIL_STORAGE);
+    if (masterKeyMemory) {
+      masterKeyMemory.fill(0);
+      masterKeyMemory = null;
+    }
+    emailMemory = '';
   }
 
   async function vaultKey(usages) {

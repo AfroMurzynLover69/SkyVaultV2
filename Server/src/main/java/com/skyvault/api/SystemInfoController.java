@@ -28,8 +28,8 @@ import java.util.Locale;
 
 /**
  * Read-only snapshot of the effective server configuration and live JVM/OS
- * utilisation. It is intentionally safe to expose: no passwords, database
- * credentials, session tokens or file contents are returned.
+ * utilisation. It contains no passwords, database credentials, session tokens
+ * or file contents, and is available only to authenticated sessions.
  */
 @RestController
 @RequestMapping("/api")

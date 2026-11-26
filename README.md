@@ -74,7 +74,7 @@ flowchart TB
         CRYPTO["crypto.js<br/>Argon2id · HKDF · AES-GCM · HMAC"]
         SODIUM["libsodium.js<br/>local copy"]
         WEBCRYPTO["Web Crypto API"]
-        SESSION["sessionStorage<br/>master key"]
+        SESSION["tab memory<br/>master key"]
         UI --> APP
         APP --> CRYPTO
         CRYPTO --> SODIUM
@@ -313,7 +313,8 @@ base file. The local overlay is ignored by Git.
 `GET /api/system` returns a read-only snapshot of the effective configuration and runtime:
 JVM flags, heap usage, CPU load, thread counts, disk space, Tomcat limits, Hikari pool,
 session settings and the sanitized database URL. Passwords and session tokens are never
-returned. `GET /api/status` stays the small concurrency-status endpoint used by the load test.
+returned, and the endpoint requires a signed-in session. `GET /api/backup` is protected the
+same way. `GET /api/status` stays the small concurrency-status endpoint used by the load test.
 
 ## Addresses
 
@@ -321,8 +322,8 @@ returned. `GET /api/status` stays the small concurrency-status endpoint used by 
 |---|---|
 | `https://localhost:8443/` | SkyVault interface |
 | `https://localhost:8443/api/status` | server status and concurrency counter |
-| `https://localhost:8443/api/system` | effective config, JVM, CPU, memory, disk and pool snapshot |
-| `https://localhost:8443/api/backup` | backup policy and the archives on disk |
+| `https://localhost:8443/api/system` | effective config, JVM, CPU, memory, disk and pool snapshot (login required) |
+| `https://localhost:8443/api/backup` | backup policy and the archives on disk (login required) |
 | `https://localhost:8443/api/ping?delayMs=500` | request with a simulated delay |
 | `https://localhost:8443/actuator/health` | application and database health |
 | `https://<server-ip>:8443/` | the same interface from another computer in the LAN |
@@ -523,7 +524,9 @@ Mechanics:
   keeps its internal structure, including subfolders. A file is encrypted in the tab
   and only then sent; a name conflict is resolved automatically (`note (1).txt`).
   There is no per-file size limit on the server; the account quota is the only storage
-  cap, and very large files are still bounded by the browser's available memory.
+  cap, and very large files are still bounded by the browser's available memory. The quota
+  is reserved atomically against the encrypted bytes actually received, not the plaintext
+  size declared by the client.
 - **Download and preview** — a download decrypts the blob in the browser. Preview supports
   images, videos, audio, PDF and text (`text/plain` and common code extensions).
 - **Media galleries** — Images, Videos and Music open in a gallery grid by default.
@@ -560,12 +563,13 @@ Mechanics:
   starts a new 30-day period and unlocks the drive.
 - **Shortcuts** — `Ctrl+F` search, `F2` rename, `Delete` to trash, `Enter` open.
 
-The master key lives only in the tab's `sessionStorage`: closing the tab forgets the key,
-and opening SkyVault in a new tab asks for the password ("unlock the drive") — the server
-session is still valid, but no one can recreate the key without the password or the recovery
-card. After registration the client downloads a **recovery card** with the master key; keep
-it offline. With the card, the sign-in screen can set a new password without re-encrypting
-files; without both the password and the card, the data cannot be recovered.
+The master key lives only in the tab's JavaScript memory: closing or reloading the tab
+forgets the key, and opening SkyVault in a new tab asks for the password ("unlock the
+drive") — the server session is still valid, but no one can recreate the key without the
+password or the recovery card. After registration the client downloads a **recovery card**
+with the master key; keep it offline. With the card, the sign-in screen can set a new
+password without re-encrypting files; without both the password and the card, the data
+cannot be recovered.
 
 Web Crypto requires a secure context. SkyVault always runs over HTTPS — also on `localhost` —
 so Argon2id, HKDF and AES-GCM work both on the server machine and on another computer in the
@@ -728,7 +732,7 @@ incomplete archive is left behind. `pg_dump` comes from the PostgreSQL client to
 default detection checks `PATH` and `C:\Program Files\PostgreSQL\*\bin`.
 
 `GET /api/backup` returns the effective policy, whether a backup is currently running, and all
-archives with their metadata.
+archives with their metadata. Like `/api/system`, it requires a signed-in session.
 
 Restore (stop the server first):
 

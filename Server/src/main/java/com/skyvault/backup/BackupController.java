@@ -7,7 +7,8 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * Read-only view of the server-side backup policy and the archives on disk.
+ * Read-only view of the server-side backup policy and the archives on disk,
+ * available only to authenticated sessions.
  */
 @RestController
 @RequestMapping("/api")

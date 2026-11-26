@@ -4,7 +4,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 import com.skyvault.error.ApiException;
-import com.skyvault.user.AppUser;
 import com.skyvault.user.AppUserRepository;
 
 import java.io.IOException;
@@ -46,14 +45,20 @@ public class FileService {
             throw ApiException.conflict("A file at this path already exists");
         }
 
+        // The client supplies sizeBytes as display metadata. Quota is charged
+        // for the bytes that actually arrived in the multipart body.
+        long uploadedBytes = blob.getSize();
+        if (uploadedBytes <= 0) {
+            throw ApiException.badRequest("Missing file content");
+        }
         long plaintextSize = Math.max(0, sizeBytes);
-        reserveQuota(userId, plaintextSize);
+        reserveQuota(userId, uploadedBytes);
 
         StorageService.StoredBlob stored;
         try {
             stored = storageService.store(userId, blob.getInputStream());
         } catch (IOException exception) {
-            releaseQuota(userId, plaintextSize);
+            // The quota reservation is rolled back together with the transaction.
             throw new ApiException(org.springframework.http.HttpStatus.INTERNAL_SERVER_ERROR,
                     "Failed to save the file");
         }
@@ -70,8 +75,8 @@ public class FileService {
                     false);
             return fileRepository.save(file);
         } catch (RuntimeException exception) {
+            // The quota reservation is rolled back together with the transaction.
             storageService.delete(userId, stored.blobId());
-            releaseQuota(userId, plaintextSize);
             throw exception;
         }
     }
@@ -198,7 +203,7 @@ public class FileService {
             storageService.delete(userId, file.getBlobId());
         }
         fileRepository.delete(file);
-        releaseQuota(userId, file.getSizeBytes());
+        releaseQuota(userId, file.getStoredSizeBytes());
     }
 
     private void validateMetadata(String pathHash, String encryptedVirtualPath, String virtualPathIv) {
@@ -219,20 +224,20 @@ public class FileService {
     }
 
     private void reserveQuota(Long userId, long bytes) {
-        AppUser user = userRepository.findById(userId)
-                .orElseThrow(() -> ApiException.unauthorized("Session expired"));
-
-        if (user.getUsedBytes() + bytes > user.getQuotaBytes()) {
+        if (bytes <= 0) {
+            return;
+        }
+        if (userRepository.reserveQuota(userId, bytes) == 0) {
+            if (!userRepository.existsById(userId)) {
+                throw ApiException.unauthorized("Session expired");
+            }
             throw ApiException.payloadTooLarge("Account storage limit exceeded");
         }
-        user.addUsedBytes(bytes);
-        userRepository.save(user);
     }
 
     private void releaseQuota(Long userId, long bytes) {
-        userRepository.findById(userId).ifPresent(user -> {
-            user.addUsedBytes(-bytes);
-            userRepository.save(user);
-        });
+        if (bytes > 0) {
+            userRepository.releaseQuota(userId, bytes);
+        }
     }
 }
