@@ -1,22 +1,106 @@
+<p align="center">
+  <img src="assets/hero.svg" alt="SkyVault — Zero-Knowledge encrypted cloud storage" width="100%">
+</p>
+
+<div align="center">
+
 # SkyVault
 
-Engineering thesis project.
+**Self-hosted, Zero-Knowledge cloud storage. The server stores only ciphertext — it never sees your files, file names or master key.**
 
-**Topic:** Implementation of the Zero-Knowledge architecture in an application that allows storing encrypted data in a computing cloud.
+[![Java 25](https://img.shields.io/badge/Java-25-ED8B00?logo=openjdk&logoColor=white)](https://openjdk.org/)
+[![Spring Boot 4.1](https://img.shields.io/badge/Spring%20Boot-4.1-6DB33F?logo=springboot&logoColor=white)](https://spring.io/projects/spring-boot)
+[![PostgreSQL 18](https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![AES-GCM 256](https://img.shields.io/badge/AES--GCM-256-b8ff5c)](#security-model)
+[![Zero-Knowledge](https://img.shields.io/badge/Zero--Knowledge-yes-8ef0c0)](#security-model)
 
-Author: Patryk Rysiński · Kielce University of Technology · Teleinformatics
+[Overview](#overview) · [Screenshots](#screenshots) · [Highlights](#highlights) · [Security model](#security-model) · [Quick start](#quick-start) · [Documentation](#documentation)
 
-## Project status
+</div>
 
-Completed: the **technology skeleton**, the **Zero-Knowledge API** (registration, login,
-sessions, operations on encrypted files), the **drive browsing interface with media
-galleries** (browser-generated thumbnails, no ffmpeg) and a **settings page with three
-30-day storage plans** — with Mono as the default palette and three optional color
-themes, encrypting all data in the browser. Plan dates are kept by the server and
-mirrored to a plain-text file; an expired plan disables the account until it is renewed.
-Server startup is driven by `skyvault.config.json` (JVM heap and processors, Tomcat
-threads and connections, API limits, data paths, database pool, sessions, logging and
-server-side backups).
+---
+
+## Overview
+
+SkyVault is a **self-hosted cloud drive** where encryption happens **in the browser**, before anything is sent to the server. The password is stretched with **Argon2id (256 MB)** into a verifier and a key-encryption key; the random **master key** is wrapped with it and kept in the tab's memory. Files, file names, folder paths and user settings are encrypted with **AES-GCM 256** using keys derived through **HKDF-SHA256**.
+
+The **Spring Boot server** authenticates sessions, stores ciphertext, enforces quotas and plans, and writes backups — but it never receives the password, the master key or any plaintext. A full database and disk dump does not reveal a single file.
+
+> **Engineering thesis** — *Implementation of the Zero-Knowledge architecture in an application that allows storing encrypted data in a computing cloud.*
+> Patryk Rysiński · Kielce University of Technology · Teleinformatics
+
+The project is complete and working: **registration and login, drive and libraries, encrypted media galleries, trash, search, plans with expiry, recovery card, four themes, HTTPS, rate limits, server-side backups, tests and a load test**.
+
+## Screenshots
+
+| | |
+|:---:|:---:|
+| <img src="docs/screenshots/01-login.png" width="100%" alt="SkyVault sign-in screen"> | <img src="docs/screenshots/02-drive.png" width="100%" alt="My Drive with folders and files"> |
+| **Sign in** — *Your files. Your key.* The password never leaves the tab. | **My Drive** — folders, files and libraries; all metadata is encrypted. |
+| <img src="docs/screenshots/03-images.png" width="100%" alt="Encrypted image gallery"> | <img src="docs/screenshots/04-storage.png" width="100%" alt="Storage view"> |
+| **Images** — gallery with thumbnails generated locally from decrypted blobs. | **Storage** — quota, largest files and real encryption overhead. |
+| <img src="docs/screenshots/05-plans.png" width="100%" alt="Storage plans"> | <img src="docs/screenshots/06-themes.png" width="100%" alt="Color themes"> |
+| **Plans** — three 30-day plans, enforced by the server. | **Themes** — Mono, Nord, Forest and Amber; encrypted per account. |
+
+## Highlights
+
+- **Zero-Knowledge by design** — Argon2id 256 MB → HKDF-SHA256 → AES-GCM 256; the master key lives only in the tab and is stored on the server solely as a wrapped blob.
+- **Encrypted metadata** — file names, folder paths, the chosen theme and user settings are ciphertext too; the database only sees hashes and encrypted strings.
+- **Streaming upload with progress** — files are encrypted in the tab, sent as blobs, and the quota is reserved atomically against the bytes actually received. No plaintext touches the server's disk.
+- **Media without ffmpeg** — photo thumbnails are rasterised with Canvas, videos get a poster frame, audio uses embedded cover art or a generated waveform; decryption and rendering happen only in the browser.
+- **A real drive** — folders, drag & drop, search, starred, recent, trash with restore, context menu, keyboard shortcuts and a grid/list switch remembered per library.
+- **Plans and recovery** — 30-day plans with server-side expiry; a recovery card restores access, and changing the master password re-wraps only the key — files are never re-encrypted.
+- **Hardened server** — TLS, CSP and security headers, login rate limiting, request-size limits, a 256-slot concurrency limit and `Cache-Control: no-store` for the SPA.
+- **Operations included** — Flyway migrations, PostgreSQL, verified LZMA2 backups, JUnit tests, an API test script and a load test.
+
+## Security model
+
+<p align="center">
+  <img src="assets/zero-knowledge.svg" alt="The Zero-Knowledge boundary: browser holds the key, server holds ciphertext" width="100%">
+</p>
+
+1. **Browser (trusted).** The password is stretched with Argon2id into a verifier (sent to the server) and a KEK (never sent). The KEK unwraps the master key, which exists only in JavaScript memory. AES-GCM encrypts files, names and settings; HKDF derives separate subkeys for each purpose.
+2. **Transport.** Everything travels over HTTPS. The server receives a verifier, a wrapped master key, ciphertext blobs and hashes — nothing it can decrypt.
+3. **Server (untrusted).** Spring Boot enforces sessions, quotas, plans and rate limits. PostgreSQL stores users, sessions and encrypted file metadata; the disk stores encrypted blobs. Backups contain the same ciphertext.
+
+The full threat model, API contract and hardening details are in [Security hardening](#security-hardening) and [Zero-Knowledge API](#zero-knowledge-api).
+
+## Quick start
+
+**Requirements:** JDK 25, PostgreSQL 18, `JAVA_HOME` set. Maven is not needed — the `mvnw` wrapper downloads it.
+
+```powershell
+git clone https://github.com/AfroMurzynLover69/SkyVaultV2.git
+cd SkyVaultV2
+
+# PostgreSQL (defaults from skyvault.config.json)
+psql -U postgres -c "CREATE ROLE skyvault LOGIN PASSWORD 'skyvault';"
+psql -U postgres -c "CREATE DATABASE skyvault OWNER skyvault;"
+
+# Build and run (creates the schema with Flyway)
+.\SkyVault.cmd
+```
+
+Open **https://localhost:8443**, accept the self-signed development certificate, create an account and **download the recovery card**. The default configuration listens on `0.0.0.0:8443` with HTTPS; machine-local overrides go in `skyvault.config.local.json` (gitignored).
+
+## Documentation
+
+| Section | Contents |
+|---|---|
+| [Structure](#structure) | modules, folders, why Web and Server are separate |
+| [Architecture](#architecture) | component and runtime diagrams |
+| [Running](#running) | launcher modes, build, tests |
+| [Server configuration](#server-configuration) | JVM, threads, database, sessions, backups |
+| [Security hardening](#security-hardening) | headers, CSP, limits, local-only endpoints |
+| [Zero-Knowledge API](#zero-knowledge-api) | blob format, authentication, recovery, files |
+| [Interface (GUI)](#interface-gui) | views, upload, galleries, plans, shortcuts |
+| [Concurrency limit](#concurrency-limit) | the 256-slot semaphore |
+| [Database](#database) | schema, storage layout, migrations |
+| [Server-side backups](#server-side-backups) | LZMA2 archives, verification, retention |
+| [Tests](#tests) | unit, API and concurrency tests |
+| [Next steps](#next-steps) | roadmap |
+
+---
 
 ## Structure
 
@@ -196,7 +280,7 @@ plaintext content. That is the Zero-Knowledge boundary; the sections below descr
 ## Running
 
 ```powershell
-cd C:\Users\PKR\Desktop\KOD\SkyVault
+cd SkyVaultV2
 .\SkyVault.ps1
 ```
 
