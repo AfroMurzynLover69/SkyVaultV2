@@ -32,17 +32,19 @@ SkyVault\
 |-- Web\              <- WEB MODULE
 |   `-- src\main\resources\META-INF\resources\
 |       |-- index.html          <- GUI skeleton (custom SVG icon sprite)
+|       |-- theme.js            <- tiny synchronous theme bootstrap (CSP-safe)
 |       |-- style.css           <- four color themes via CSS variables
 |       |-- palettes.html       <- visual preview of all four palettes
 |       |-- crypto.js           <- Argon2id, HKDF, AES-GCM (WebCrypto + libsodium)
 |       |-- app.js              <- SPA logic: drive, libraries, trash, upload
+|       |-- robots.txt          <- disallow indexing of the private interface
 |       `-- vendor\             <- libsodium (local copy, no CDN)
 |
 `-- Server\           <- SERVER MODULE
     `-- src\main\
         |-- java\com\skyvault\
         |   |-- ServerApplication.java
-        |   |-- api\          <- /api/status, /api/ping
+        |   |-- api\          <- /api/status, local-only /api/ping
         |   |-- auth\         <- registration, login, crypto bundle
         |   |-- file\         <- file metadata, blobs, trash
         |   |-- backup\       <- server-side LZMA2 backups
@@ -322,11 +324,15 @@ same way. `GET /api/status` stays the small concurrency-status endpoint used by 
 |---|---|
 | `https://localhost:8443/` | SkyVault interface |
 | `https://localhost:8443/api/status` | server status and concurrency counter |
-| `https://localhost:8443/api/system` | effective config, JVM, CPU, memory, disk and pool snapshot (login required) |
-| `https://localhost:8443/api/backup` | backup policy and the archives on disk (login required) |
-| `https://localhost:8443/api/ping?delayMs=500` | request with a simulated delay |
-| `https://localhost:8443/actuator/health` | application and database health |
+| `https://localhost:8443/api/system` | effective config, JVM, CPU, memory, disk and pool snapshot (login + server machine only) |
+| `https://localhost:8443/api/backup` | backup policy and the archives on disk (login + server machine only) |
+| `https://localhost:8443/api/ping?delayMs=500` | local-only simulated delay used by the load test |
+| `https://localhost:8443/actuator/health` | application/database health (details hidden) |
 | `https://<server-ip>:8443/` | the same interface from another computer in the LAN |
+
+Diagnostics (`/api/system`, `/api/backup`, `/api/ping`) are deliberately limited to loopback.
+`/actuator/metrics` is not exposed, and `/actuator/health` returns only the status, not
+component details.
 
 The host, port and TLS switch come from `server.host`, `server.port` and `server.https` in
 `skyvault.config.json`. The server serves **only HTTPS** by default (there is no HTTP connector).
@@ -348,6 +354,27 @@ The rule must match the network profile — `Private` for a home or laboratory n
 New-NetFirewallRule -DisplayName "SkyVault HTTPS 8443" -Direction Inbound `
     -Protocol TCP -LocalPort 8443 -Action Allow -Profile Private
 ```
+
+## Security hardening
+
+- JSON request bodies are capped at **256 KiB** before Jackson reads them; crypto fields on the
+  auth request records also have explicit `@Size` limits.
+- Auth endpoints use a small per-IP sliding-window limiter: login 20/min, register 10/min,
+  recover 10/min, password 10/min, account delete 5/min, crypto material 60/min. Loopback
+  gets a 10× development allowance so repeated local test runs do not trip the limiter.
+- Responses carry a strict CSP (no inline scripts; `theme.js` is external), HSTS for non-local
+  HTTPS, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy:
+  no-referrer`, `Permissions-Policy`, COOP/CORP and `Cache-Control: no-store` for `/api/**`.
+  The CSP allows `wasm-unsafe-eval` because libsodium's WebAssembly build needs it.
+- After decrypting a path, the browser recomputes `pathHash` from the plaintext and compares it
+  with the server value. A mismatch marks the item unreadable and blocks preview/download.
+- Password change and recovery revoke every existing session in the **same transaction** as the
+  credential update; the controller only creates the fresh session afterwards.
+- PDF preview uses the browser's built-in viewer. The iframe is not sandboxed: Chrome's PDF
+  viewer does not render inside a sandboxed frame, and the viewer is already a separate browser
+  process; the PDF is never inserted into the application document.
+- Diagnostics are local-only. `/actuator/metrics` is not exposed and `/actuator/health` hides
+  component details.
 
 ## Zero-Knowledge API
 
@@ -526,7 +553,8 @@ Mechanics:
   There is no per-file size limit on the server; the account quota is the only storage
   cap, and very large files are still bounded by the browser's available memory. The quota
   is reserved atomically against the encrypted bytes actually received, not the plaintext
-  size declared by the client.
+  size declared by the client. Upload uses `XMLHttpRequest.upload.onprogress`, so each item
+  shows a percentage, transferred bytes and a progress bar while it is being sent.
 - **Download and preview** — a download decrypts the blob in the browser. Preview supports
   images, videos, audio, PDF and text (`text/plain` and common code extensions).
 - **Media galleries** — Images, Videos and Music open in a gallery grid by default.
@@ -540,12 +568,16 @@ Mechanics:
 - **Names and folders** — rename, move (also by dragging onto a folder),
   folder creation. A folder is moved together with its entire contents.
 - **Account** — the account menu downloads the recovery card and changes the master
-  password. Changing it re-wraps the master key only; files are not re-encrypted. The
-  sign-in screen has a **Forgot your password? Use a recovery card** link: enter the email
-  and the master key from the card to set a new password without losing files. The account
-  menu also has **Delete account**: after confirming the email, the current password and a
-  warning checkbox, it wipes the files and account; the sign-up form reopens with the same
-  email and a fresh registration creates a new master key and recovery card.
+  password. Changing it re-wraps the master key only; files are not re-encrypted. A persistent
+  banner in the drive reminds the user until the recovery card is downloaded or marked
+  `I saved it`; the flag is kept per account in `localStorage` and the card can always be
+  downloaded again from the account menu. Password fields have a show/hide eye toggle that
+  resets when the dialog closes. The sign-in screen has a **Forgot your password? Use a
+  recovery card** link: enter the email and the master key from the card to set a new password
+  without losing files. The account menu also has **Delete account**: after confirming the
+  email, the current password and a warning checkbox, it wipes the files and account; the
+  sign-up form reopens with the same email and a fresh registration creates a new master key
+  and recovery card.
 - **Trash** — move, restore and permanent delete; empty everything.
 - **Context menu** (right mouse button) — open/preview, download, star, rename,
   move, details, trash; on an empty area — new folder, upload files and a directory, refresh.
@@ -759,18 +791,23 @@ sidecar contain the checksums needed to confirm that the restored dump and plan 
 .\SkyVault.ps1 test
 ```
 
+The current suite has **19 tests**:
+
 - `ServerApplicationTests` — whether the Spring context starts (configuration, database, Flyway).
 - `BackupServiceTests` — LZMA2 archive contents, metadata, checksums and the two-copy retention.
 - `ConcurrencyLimiterTests` — whether the concurrency limit is actually not exceeded
   with 200 parallel requests.
 - `CryptoPackageTests` — recovery verifier shape, hashing and matching without storing
   the secret.
+- `SessionPropertiesTests` — cookie/session configuration validation.
 - `StorageServiceTests` — account deletion removes only that user's blob directory and is
   safe to repeat.
+- `AppUserPlanTests` — plan dates, active/expired state and quota-related account logic.
 
 ## Server concurrency test
 
-A separate tool to check the 256 limit on a running server:
+A separate tool to check the 256 limit on a running server. Run it from the server machine:
+`/api/ping` is local-only on purpose, so a remote client cannot hold slots with a simulated delay.
 
 ```powershell
 .\tools\SkyVault-loadtest.ps1                            # 320 requests, default limit 256

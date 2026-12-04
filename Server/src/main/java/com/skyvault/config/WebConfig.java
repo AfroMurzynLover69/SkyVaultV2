@@ -11,10 +11,14 @@ public class WebConfig implements WebMvcConfigurer {
 
     private final AuthInterceptor authInterceptor;
     private final PlanGuardInterceptor planGuardInterceptor;
+    private final LocalOnlyInterceptor localOnlyInterceptor;
 
-    public WebConfig(AuthInterceptor authInterceptor, PlanGuardInterceptor planGuardInterceptor) {
+    public WebConfig(AuthInterceptor authInterceptor,
+                     PlanGuardInterceptor planGuardInterceptor,
+                     LocalOnlyInterceptor localOnlyInterceptor) {
         this.authInterceptor = authInterceptor;
         this.planGuardInterceptor = planGuardInterceptor;
+        this.localOnlyInterceptor = localOnlyInterceptor;
     }
 
     @Override
@@ -38,5 +42,11 @@ public class WebConfig implements WebMvcConfigurer {
                         "/api/folders/**",
                         "/api/auth/password",
                         "/api/auth/settings");
+
+        registry.addInterceptor(localOnlyInterceptor)
+                .addPathPatterns(
+                        "/api/system",
+                        "/api/backup",
+                        "/api/ping");
     }
 }

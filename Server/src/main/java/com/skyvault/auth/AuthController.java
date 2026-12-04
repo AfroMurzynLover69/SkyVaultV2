@@ -73,7 +73,6 @@ public class AuthController {
                 request.wrappedMasterKey(),
                 request.wrappedMasterKeyIv());
 
-        sessionService.deleteAllForUser(user.getId());
         return withSession(user, response);
     }
 
@@ -102,7 +101,6 @@ public class AuthController {
                 request.wrappedMasterKey(),
                 request.wrappedMasterKeyIv());
 
-        sessionService.deleteAllForUser(userId);
         ResponseCookie cookie = sessionService.createSession(userId);
         response.addHeader(HttpHeaders.SET_COOKIE, cookie.toString());
         return ResponseEntity.noContent().build();
@@ -176,38 +174,38 @@ public class AuthController {
 
     public record RegisterRequest(
             @NotBlank @Size(max = 254) String email,
-            @NotBlank String authVerifier,
-            @NotBlank String recoveryVerifier,
-            @NotBlank String passwordSalt,
-            @NotBlank String wrappedMasterKey,
-            @NotBlank String wrappedMasterKeyIv) {
+            @NotBlank @Size(max = 64) String authVerifier,
+            @NotBlank @Size(max = 64) String recoveryVerifier,
+            @NotBlank @Size(max = 64) String passwordSalt,
+            @NotBlank @Size(max = 128) String wrappedMasterKey,
+            @NotBlank @Size(max = 64) String wrappedMasterKeyIv) {
     }
 
     public record LoginRequest(
             @NotBlank @Size(max = 254) String email,
-            @NotBlank String authVerifier,
+            @NotBlank @Size(max = 64) String authVerifier,
             @Size(max = 64) String recoveryVerifier) {
     }
 
     public record RecoverRequest(
             @NotBlank @Size(max = 254) String email,
-            @NotBlank String recoveryVerifier,
-            @NotBlank String authVerifier,
-            @NotBlank String passwordSalt,
-            @NotBlank String wrappedMasterKey,
-            @NotBlank String wrappedMasterKeyIv) {
+            @NotBlank @Size(max = 64) String recoveryVerifier,
+            @NotBlank @Size(max = 64) String authVerifier,
+            @NotBlank @Size(max = 64) String passwordSalt,
+            @NotBlank @Size(max = 128) String wrappedMasterKey,
+            @NotBlank @Size(max = 64) String wrappedMasterKeyIv) {
     }
 
     public record DeleteAccountRequest(
-            @NotBlank String currentAuthVerifier) {
+            @NotBlank @Size(max = 64) String currentAuthVerifier) {
     }
 
     public record ChangePasswordRequest(
-            @NotBlank String currentAuthVerifier,
-            @NotBlank String authVerifier,
-            @NotBlank String passwordSalt,
-            @NotBlank String wrappedMasterKey,
-            @NotBlank String wrappedMasterKeyIv) {
+            @NotBlank @Size(max = 64) String currentAuthVerifier,
+            @NotBlank @Size(max = 64) String authVerifier,
+            @NotBlank @Size(max = 64) String passwordSalt,
+            @NotBlank @Size(max = 128) String wrappedMasterKey,
+            @NotBlank @Size(max = 64) String wrappedMasterKeyIv) {
     }
 
     public record SettingsRequest(

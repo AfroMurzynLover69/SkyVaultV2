@@ -3,6 +3,7 @@ package com.skyvault.file;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpHeaders;
@@ -121,15 +122,15 @@ public class FileController {
     }
 
     public record FolderRequest(
-            @NotBlank String pathHash,
-            @NotBlank String encryptedVirtualPath,
-            @NotBlank String virtualPathIv) {
+            @NotBlank @Size(max = 64) String pathHash,
+            @NotBlank @Size(max = 4096) String encryptedVirtualPath,
+            @NotBlank @Size(max = 64) String virtualPathIv) {
     }
 
     public record MoveRequest(
-            @NotBlank String pathHash,
-            @NotBlank String encryptedVirtualPath,
-            @NotBlank String virtualPathIv) {
+            @NotBlank @Size(max = 64) String pathHash,
+            @NotBlank @Size(max = 4096) String encryptedVirtualPath,
+            @NotBlank @Size(max = 64) String virtualPathIv) {
     }
 
     public record FileView(

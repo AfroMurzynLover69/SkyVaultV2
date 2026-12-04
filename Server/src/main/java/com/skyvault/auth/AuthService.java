@@ -6,6 +6,7 @@ import com.skyvault.config.StorageProperties;
 import com.skyvault.error.ApiException;
 import com.skyvault.file.StorageService;
 import com.skyvault.plan.PlanStateFile;
+import com.skyvault.session.UserSessionRepository;
 import com.skyvault.user.AppUser;
 import com.skyvault.user.AppUserRepository;
 
@@ -36,6 +37,7 @@ public class AuthService {
             "pro", 1024 * GIB);
 
     private final AppUserRepository userRepository;
+    private final UserSessionRepository sessionRepository;
     private final PlanStateFile planStateFile;
     private final StorageService storageService;
 
@@ -45,10 +47,12 @@ public class AuthService {
     private final String dummyVerifierHash;
 
     public AuthService(AppUserRepository userRepository,
+                       UserSessionRepository sessionRepository,
                        PlanStateFile planStateFile,
                        StorageService storageService,
                        StorageProperties storageProperties) {
         this.userRepository = userRepository;
+        this.sessionRepository = sessionRepository;
         this.planStateFile = planStateFile;
         this.storageService = storageService;
         this.defaultQuotaBytes = storageProperties.defaultQuotaGb() * GIB;
@@ -154,6 +158,9 @@ public class AuthService {
                 passwordSalt,
                 wrappedMasterKey,
                 wrappedMasterKeyIv);
+        // Revoke every old session in the same transaction as the credential
+        // change. A new session is created by the controller after this commit.
+        sessionRepository.deleteByUserId(account.getId());
         return userRepository.save(account);
     }
 
@@ -181,6 +188,9 @@ public class AuthService {
                 passwordSalt,
                 wrappedMasterKey,
                 wrappedMasterKeyIv);
+        // Revoke every old session in the same transaction as the credential
+        // change. A new session is created by the controller after this commit.
+        sessionRepository.deleteByUserId(userId);
 
         return userRepository.save(user);
     }

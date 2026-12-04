@@ -125,6 +125,7 @@
   let idleTimer = null;
   let lastActivityAt = 0;
   let themeSaveQueue = Promise.resolve();
+  let recoveryAckMemory = new Set();
 
   const thumbnailReady = new Map();
   const thumbnailFailed = new Set();
@@ -222,6 +223,108 @@
       .replaceAll('>', '&gt;')
       .replaceAll('"', '&quot;')
       .replaceAll("'", '&#39;');
+  }
+
+  function recoveryAckKey(userId) {
+    return 'skyvaultRecoveryAck:' + String(userId);
+  }
+
+  function isRecoveryAcknowledged(userId) {
+    if (userId == null) {
+      return false;
+    }
+    const id = String(userId);
+    if (recoveryAckMemory.has(id)) {
+      return true;
+    }
+    try {
+      return localStorage.getItem(recoveryAckKey(id)) === '1';
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function acknowledgeRecovery(userId) {
+    if (userId == null) {
+      return;
+    }
+    const id = String(userId);
+    recoveryAckMemory.add(id);
+    try {
+      localStorage.setItem(recoveryAckKey(id), '1');
+    } catch (error) {
+      // Storage can be blocked; the in-memory flag still covers this session.
+    }
+  }
+
+  function updateRecoveryBanner() {
+    const banner = $('recoveryBanner');
+    if (!banner) {
+      return;
+    }
+    banner.hidden = !state.inApp
+      || !state.user
+      || isRecoveryAcknowledged(state.user.userId);
+  }
+
+  function enhancePasswordFields() {
+    document.querySelectorAll('input[type="password"]').forEach((input) => {
+      if (input.dataset.passwordEnhanced === 'true' || !input.parentNode) {
+        return;
+      }
+      const wasHidden = input.hidden;
+      const wrapper = document.createElement('div');
+      wrapper.className = 'password-wrap';
+      wrapper.hidden = wasHidden;
+      input.hidden = false;
+      input.parentNode.insertBefore(wrapper, input);
+      wrapper.appendChild(input);
+
+      const toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'password-toggle';
+      toggle.dataset.passwordToggle = input.id;
+      toggle.setAttribute('aria-label', 'Show password');
+      toggle.setAttribute('aria-pressed', 'false');
+      toggle.title = 'Show password';
+      toggle.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-eye"></use></svg>';
+      wrapper.appendChild(toggle);
+      input.dataset.passwordEnhanced = 'true';
+    });
+  }
+
+  function resetPasswordVisibility() {
+    document.querySelectorAll('[data-password-toggle]').forEach((button) => {
+      const input = document.getElementById(button.dataset.passwordToggle);
+      if (!input) {
+        return;
+      }
+      input.type = 'password';
+      button.setAttribute('aria-label', 'Show password');
+      button.setAttribute('aria-pressed', 'false');
+      button.title = 'Show password';
+      const use = button.querySelector('use');
+      if (use) {
+        use.setAttribute('href', '#i-eye');
+      }
+    });
+  }
+
+  function togglePasswordVisibility(button) {
+    const input = document.getElementById(button.dataset.passwordToggle);
+    if (!input) {
+      return;
+    }
+    const show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    button.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+    button.setAttribute('aria-pressed', show ? 'true' : 'false');
+    button.title = show ? 'Hide password' : 'Show password';
+    const use = button.querySelector('use');
+    if (use) {
+      use.setAttribute('href', show ? '#i-eye-off' : '#i-eye');
+    }
+    input.focus();
   }
 
   function normalizePath(value) {
@@ -431,6 +534,59 @@
     return type.includes('application/json') ? response.json() : response;
   }
 
+  function uploadWithProgress(form, onProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/files');
+      xhr.withCredentials = true;
+      xhr.responseType = 'text';
+      xhr.upload.addEventListener('progress', (event) => {
+        if (event.lengthComputable && event.total > 0) {
+          onProgress(event.loaded, event.total);
+        }
+      });
+      xhr.addEventListener('load', () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try {
+            resolve(xhr.responseText ? JSON.parse(xhr.responseText) : null);
+          } catch (error) {
+            resolve(null);
+          }
+          return;
+        }
+        let message = 'The operation failed (' + xhr.status + ').';
+        let code = null;
+        try {
+          const payload = JSON.parse(xhr.responseText);
+          if (payload && payload.message) {
+            message = payload.message;
+          }
+          if (payload && payload.code) {
+            code = payload.code;
+          }
+        } catch (error) {
+        }
+        if (xhr.status === 401) {
+          expireSession();
+        }
+        if (code === 'PLAN_EXPIRED') {
+          markPlanExpired();
+        }
+        reject(new ApiError(xhr.status, message, code));
+      });
+      xhr.addEventListener('error', () => {
+        reject(new ApiError(0, 'Could not reach the server. Check the connection and try again.'));
+      });
+      xhr.addEventListener('abort', () => {
+        reject(new ApiError(0, 'Upload canceled.'));
+      });
+      xhr.addEventListener('timeout', () => {
+        reject(new ApiError(0, 'The upload timed out.'));
+      });
+      xhr.send(form);
+    });
+  }
+
   async function fetchProfile() {
     try {
       const response = await fetch('/api/auth/me', { cache: 'no-store', credentials: 'same-origin' });
@@ -492,9 +648,22 @@
     });
     $('authTitle').textContent = state.authMode === 'register' ? 'Create account' : 'Sign in';
     $('authSubmit').textContent = state.authMode === 'register' ? 'Create account' : 'Sign in';
-    $('authPassword').autocomplete = state.authMode === 'register' ? 'new-password' : 'current-password';
-    $('authHint').hidden = state.authMode !== 'register';
+    const registering = state.authMode === 'register';
+    $('authPassword').autocomplete = registering ? 'new-password' : 'current-password';
+    $('authPassword').value = '';
+    $('authPasswordConfirmLabel').hidden = !registering;
+    const confirmInput = $('authPasswordConfirm');
+    const confirmWrap = confirmInput.closest('.password-wrap');
+    if (confirmWrap) {
+      confirmWrap.hidden = !registering;
+    }
+    confirmInput.hidden = false;
+    confirmInput.value = '';
+    confirmInput.autocomplete = 'new-password';
+    $('authHint').hidden = !registering;
     $('authHint').textContent = 'Your password protects the entire drive. Minimum 10 characters. Keep your recovery card offline: it lets you set a new password if you forget this one.';
+    $('recoveryLink').hidden = registering;
+    resetPasswordVisibility();
     hideAuthMessage();
   }
 
@@ -505,6 +674,7 @@
       : (state.authMode === 'register' ? 'Create account' : 'Sign in');
     $('authEmail').disabled = busy;
     $('authPassword').disabled = busy;
+    $('authPasswordConfirm').disabled = busy;
   }
 
   async function handleAuthSubmit(event) {
@@ -524,6 +694,10 @@
     }
     if (state.authMode === 'register' && password.length < 10) {
       showAuthMessage('The password must be at least 10 characters long.');
+      return;
+    }
+    if (state.authMode === 'register' && password !== $('authPasswordConfirm').value) {
+      showAuthMessage('The passwords do not match. Type the master password again.');
       return;
     }
 
@@ -653,8 +827,11 @@
     $('authScreen').hidden = true;
     $('appScreen').hidden = false;
     $('authPassword').value = '';
+    $('authPasswordConfirm').value = '';
+    resetPasswordVisibility();
     hideAuthMessage();
     updateAccountUI();
+    updateRecoveryBanner();
     render();
     if (!state.planExpired) {
       refreshDataSafe(true);
@@ -680,7 +857,9 @@
     closeContextMenu();
     $('appScreen').hidden = true;
     $('authScreen').hidden = false;
+    $('recoveryBanner').hidden = true;
     $('uploadToast').hidden = true;
+    resetPasswordVisibility();
     setAuthMode('login');
     if (message) {
       showAuthMessage(message);
@@ -711,13 +890,16 @@
       'Recovery card',
       'Your account has been created. Download your recovery card and keep it offline. '
         + 'If you forget your password, the card lets you set a new one. Without the card, '
-        + 'SkyVault cannot recover your data.',
+        + 'SkyVault cannot recover your data. You can download it again later from '
+        + 'Account → Recovery card.',
       'Download card'
     ).then((accepted) => {
       if (!accepted) {
         return;
       }
       saveBlob(C.recoverySheet(email, masterKey), 'SkyVault-recovery-' + safeEmail + '.txt');
+      acknowledgeRecovery(state.user && state.user.userId);
+      updateRecoveryBanner();
       notify('Recovery card downloaded. Keep it offline.', 'success');
     });
   }
@@ -731,6 +913,8 @@
     const email = state.user ? state.user.email : C.storedEmail();
     const safeEmail = email.replace(/[^a-z0-9@._-]/gi, '_');
     saveBlob(C.recoverySheet(email, masterKey), 'SkyVault-recovery-' + safeEmail + '.txt');
+    acknowledgeRecovery(state.user && state.user.userId);
+    updateRecoveryBanner();
     notify('Recovery card downloaded. Keep it offline.');
   }
 
@@ -746,6 +930,7 @@
     $('passwordMessage').hidden = true;
     $('passwordSubmit').disabled = false;
     $('passwordSubmit').textContent = 'Change password';
+    resetPasswordVisibility();
   }
 
   function openPasswordChange() {
@@ -754,6 +939,7 @@
     $('passwordMessage').hidden = true;
     $('passwordSubmit').disabled = false;
     $('passwordSubmit').textContent = 'Change password';
+    resetPasswordVisibility();
     $('passwordModal').hidden = false;
     setTimeout(() => $('currentPassword').focus(), 0);
   }
@@ -846,6 +1032,7 @@
     $('recoveryMessage').hidden = true;
     $('recoverySubmit').disabled = false;
     $('recoverySubmit').textContent = 'Change password';
+    resetPasswordVisibility();
   }
 
   function openRecovery() {
@@ -853,6 +1040,7 @@
     $('recoveryMessage').hidden = true;
     $('recoverySubmit').disabled = false;
     $('recoverySubmit').textContent = 'Change password';
+    resetPasswordVisibility();
     const email = $('authEmail').value.trim();
     if (email) {
       $('recoveryEmail').value = email;
@@ -972,6 +1160,7 @@
     $('deleteAccountMessage').hidden = true;
     $('deleteAccountSubmit').disabled = false;
     $('deleteAccountSubmit').textContent = 'Delete forever';
+    resetPasswordVisibility();
   }
 
   function openDeleteAccount() {
@@ -980,6 +1169,7 @@
     $('deleteAccountMessage').hidden = true;
     $('deleteAccountSubmit').disabled = false;
     $('deleteAccountSubmit').textContent = 'Delete forever';
+    resetPasswordVisibility();
     $('deleteAccountEmail').value = '';
     $('deleteAccountEmail').placeholder = state.user ? state.user.email : '';
     $('deleteAccountModal').hidden = false;
@@ -1096,9 +1286,16 @@
     const entries = [];
     for (const view of views) {
       let path = '';
+      let integrityError = false;
       try {
-        path = normalizePath(await C.decryptPath(view.encryptedVirtualPath, view.virtualPathIv));
+        const decrypted = normalizePath(await C.decryptPath(view.encryptedVirtualPath, view.virtualPathIv));
+        const computedHash = await C.pathHash(decrypted);
+        if (computedHash !== view.pathHash) {
+          throw new Error('Path integrity check failed');
+        }
+        path = decrypted;
       } catch (error) {
+        integrityError = true;
         path = 'unreadable-' + String(view.pathHash).slice(0, 8);
       }
       entries.push({
@@ -1115,10 +1312,19 @@
         starred: Boolean(view.starred),
         modifiedAt: view.modifiedAt,
         path: path,
-        name: displayName(path) || path
+        name: displayName(path) || path,
+        integrityError: integrityError
       });
     }
     return entries;
+  }
+
+  function guardIntegrity(entry) {
+    if (entry && entry.integrityError) {
+      notify('This item failed the path integrity check. Refresh the drive or inspect the server.', 'error');
+      return false;
+    }
+    return true;
   }
 
   function findEntry(hash) {
@@ -2821,6 +3027,9 @@
   }
 
   async function openEntry(entry) {
+    if (!guardIntegrity(entry)) {
+      return;
+    }
     if (entry.isFolder) {
       setView('home', entry.path);
       return;
@@ -3093,6 +3302,9 @@
   }
 
   async function downloadEntry(entry) {
+    if (!guardIntegrity(entry)) {
+      return;
+    }
     try {
       notify('Decrypting "' + entry.name + '"...');
       const plain = await fetchPlain(entry);
@@ -3112,6 +3324,9 @@
   }
 
   async function previewEntry(entry) {
+    if (!guardIntegrity(entry)) {
+      return;
+    }
     $('previewTitle').textContent = entry.name;
     $('previewBody').innerHTML = '<p class="preview-note">Decrypting in your browser...</p>';
     $('previewModal').hidden = false;
@@ -3132,6 +3347,9 @@
         $('previewBody').innerHTML = '<audio controls src="' + state.previewUrl + '"></audio>';
       } else if (ext === 'pdf') {
         state.previewUrl = URL.createObjectURL(new Blob([plain], { type: 'application/pdf' }));
+        // Chrome's built-in PDF viewer does not render inside a sandboxed
+        // iframe. The viewer itself is a separate browser process; the blob is
+        // same-origin and the PDF is never inserted into the app document.
         $('previewBody').innerHTML = '<iframe class="preview-frame" src="' + state.previewUrl + '" title="PDF"></iframe>';
       } else if (TEXT_EXT.includes(ext) || isProbablyText(plain)) {
         const slice = plain.length > PREVIEW_TEXT_LIMIT ? plain.subarray(0, PREVIEW_TEXT_LIMIT) : plain;
@@ -3306,9 +3524,13 @@
     $('uploadMeter').style.width = '0%';
     $('uploadQueue').innerHTML = items.map((item, index) =>
       '<div class="upload-item" data-upload-index="' + index + '" data-status="pending">'
+      + '<div class="upload-item-head">'
       + '<span class="upload-item-name" title="' + escapeHtml(item.file.name) + '">'
       + escapeHtml(item.file.name) + '</span>'
-      + '<span class="upload-item-detail">Waiting...</span></div>').join('');
+      + '<span class="upload-item-detail">Waiting...</span>'
+      + '</div>'
+      + '<div class="upload-item-meter" aria-hidden="true"><span></span></div>'
+      + '</div>').join('');
   }
 
   function setUploadItem(index, status, detail) {
@@ -3320,6 +3542,17 @@
     const label = node.querySelector('.upload-item-detail');
     if (label) {
       label.textContent = detail;
+    }
+  }
+
+  function setUploadItemProgress(index, percent) {
+    const node = $('uploadQueue').querySelector('[data-upload-index="' + index + '"]');
+    if (!node) {
+      return;
+    }
+    const bar = node.querySelector('.upload-item-meter span');
+    if (bar) {
+      bar.style.width = Math.max(0, Math.min(100, percent)) + '%';
     }
   }
 
@@ -3364,10 +3597,12 @@
         }
 
         setUploadItem(index, 'working', 'Encrypting...');
+        setUploadItemProgress(index, 0);
         const meta = await C.encryptPath(path);
         const encrypted = await C.encryptBlob(await file.arrayBuffer());
 
-        setUploadItem(index, 'working', 'Uploading...');
+        setUploadItem(index, 'working', 'Uploading 0%');
+        setUploadItemProgress(index, 0);
         const form = new FormData();
         form.append('pathHash', meta.pathHash);
         form.append('encryptedVirtualPath', meta.encryptedVirtualPath);
@@ -3375,7 +3610,13 @@
         form.append('sizeBytes', String(file.size));
         form.append('blob', encrypted, 'blob.bin');
 
-        await api('/api/files', { method: 'POST', body: form, timeoutMs: 0 });
+        await uploadWithProgress(form, (loaded, total) => {
+          const percent = Math.max(0, Math.min(99, Math.round((loaded / total) * 100)));
+          setUploadItem(index, 'working',
+            'Uploading ' + percent + '% · ' + formatBytes(loaded) + ' / ' + formatBytes(total));
+          setUploadItemProgress(index, percent);
+        });
+        setUploadItemProgress(index, 100);
         projectedUsed += file.size;
         succeeded += 1;
         setUploadItem(index, 'done', 'Encrypted and uploaded');
@@ -3646,6 +3887,12 @@
     $('changePasswordButton').addEventListener('click', openPasswordChange);
     $('passwordForm').addEventListener('submit', handlePasswordChange);
     $('recoveryButton').addEventListener('click', downloadRecovery);
+    $('recoveryBannerDownload').addEventListener('click', downloadRecovery);
+    $('recoveryBannerDismiss').addEventListener('click', () => {
+      acknowledgeRecovery(state.user && state.user.userId);
+      updateRecoveryBanner();
+      notify('Recovery card marked as saved. Keep it offline.', 'success');
+    });
     $('deleteAccountButton').addEventListener('click', openDeleteAccount);
     $('deleteAccountForm').addEventListener('submit', handleDeleteAccount);
 
@@ -3673,6 +3920,11 @@
     });
 
     document.addEventListener('click', (event) => {
+      const passwordToggle = event.target.closest('[data-password-toggle]');
+      if (passwordToggle) {
+        event.preventDefault();
+        togglePasswordVisibility(passwordToggle);
+      }
       if (!event.target.closest('#contextMenu') && !event.target.closest('[data-menu]')) {
         closeContextMenu();
       }
@@ -3684,8 +3936,13 @@
       }
     });
 
-    document.addEventListener('scroll', closeContextMenu, true);
+    window.addEventListener('scroll', closeContextMenu, { passive: true });
     window.addEventListener('resize', closeContextMenu);
+    window.addEventListener('storage', (event) => {
+      if (!event.key || event.key.startsWith('skyvaultRecoveryAck:')) {
+        updateRecoveryBanner();
+      }
+    });
 
     bindSurfaceEvents();
     bindWorkspaceDrop();
@@ -3961,6 +4218,7 @@
   async function init() {
     state.viewMode = storedViewMode('home');
     applyTheme(document.documentElement.dataset.theme || 'mono', false);
+    enhancePasswordFields();
     bindEvents();
     setViewMode(state.viewMode, { persist: false, render: false });
     setAuthMode('login');
